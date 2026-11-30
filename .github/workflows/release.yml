@@ -30,8 +30,8 @@ jobs:
             args: ""
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -43,6 +43,7 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - name: Notas da versão (docs/releases/<tag>.md)
+        id: notes
         shell: bash
         run: |
           if [ -f "docs/releases/$TAG.md" ]; then
@@ -51,18 +52,43 @@ jobs:
             echo "::warning::docs/releases/$TAG.md não encontrado, usando o texto padrão"
             printf '%s\n' "Scryer $TAG para macOS e Windows." > notes.md
           fi
+          { echo 'body<<FIM_DAS_NOTAS'; cat notes.md; echo 'FIM_DAS_NOTAS'; } >> "$GITHUB_OUTPUT"
+      # Certificado próprio (não é da Apple): mantém a mesma identidade entre versões, para o macOS
+      # não pedir o Acesso Total ao Disco de novo a cada atualização. Ele vai para um chaveiro do
+      # próprio runner, do mesmo jeito que está no Mac de desenvolvimento, e o Tauri assina pelo nome
+      # (signingIdentity em tauri.macos.conf.json). Não passamos APPLE_CERTIFICATE ao Tauri: ele só
+      # aceita certificados confiáveis pela Apple quando importa sozinho.
+      - name: Certificado de assinatura (Mac)
+        if: matrix.os == 'macos-latest'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/scryer-signing.keychain-db"
+          KP="$(openssl rand -hex 16)"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KP" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -p codesigning "$KC"
+          security find-identity -p codesigning "$KC" | grep -q "Scryer Self-Signed"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # certificado próprio (não é da Apple): mantém a mesma identidade entre versões, para o
-          # macOS não pedir o Acesso Total ao Disco de novo a cada atualização
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: Scryer Self-Signed
         with:
           tagName: ${{ env.TAG }}
           releaseName: Scryer ${{ env.TAG }}
-          releaseBodyPath: notes.md
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+      - name: Conferir a assinatura (Mac)
+        if: matrix.os == 'macos-latest'
+        run: |
+          APP=$(ls -d src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          codesign -dv "$APP" 2>&1 | grep -E "Authority|Identifier"
+          codesign -d -r- "$APP" 2>&1 | grep "certificate leaf"
