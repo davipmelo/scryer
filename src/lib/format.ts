@@ -65,3 +65,30 @@ export function baseName(p: string): string {
   const parts = p.split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : p;
 }
+
+/** Cores das tags do Finder (tema escuro), pelo número da cor. */
+export const TAG_COLORS = ["", "#98989d", "#32d74b", "#bf5af2", "#0a84ff", "#ffd60a", "#ff453a", "#ff9f0a"];
+
+/** Cor da pasta como o Finder mostra: a da última tag com cor; sem tag, cinza. */
+export function folderColor(tags: { color: number }[]): string | null {
+  for (let i = tags.length - 1; i >= 0; i--) if (tags[i].color > 0) return TAG_COLORS[tags[i].color];
+  return null;
+}
+
+/** Bolinhas como no Finder: da última tag para a primeira, só as que têm cor, no máximo 3. */
+export function tagDots(tags: { color: number }[]): string[] {
+  const out: string[] = [];
+  for (let i = tags.length - 1; i >= 0 && out.length < 3; i--) if (tags[i].color > 0) out.push(TAG_COLORS[tags[i].color]);
+  return out;
+}
+
+/** Cores na ordem do Finder, com o nome em português. */
+export const TAG_ORDER: { color: number; name: string }[] = [
+  { color: 6, name: "Vermelho" },
+  { color: 7, name: "Laranja" },
+  { color: 5, name: "Amarelo" },
+  { color: 2, name: "Verde" },
+  { color: 4, name: "Azul" },
+  { color: 3, name: "Roxo" },
+  { color: 1, name: "Cinza" },
+];

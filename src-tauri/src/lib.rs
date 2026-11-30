@@ -1,5 +1,6 @@
 mod disk;
 mod scan;
+mod stats;
 mod tree;
 
 use scan::Progress;
@@ -9,7 +10,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::{Manager, State};
-use tree::{FileRow, Row, SortKey, Tree, TypeRow};
+use tree::{FileRow, Row, SelStats, SortKey, Tree, TypeRow};
 
 #[derive(Default)]
 struct AppData {
@@ -210,8 +211,8 @@ fn index_of(id: u32, state: State<AppState>) -> Result<Option<u32>, String> {
 }
 
 #[tauri::command]
-fn largest_files(limit: usize, ext: Option<String>, state: State<AppState>) -> Result<Vec<FileRow>, String> {
-    with_tree(&state, |t| t.largest_files(limit, ext.as_deref()))
+fn largest_files(limit: usize, ext: Option<String>, tags: Option<u8>, state: State<AppState>) -> Result<Vec<FileRow>, String> {
+    with_tree(&state, |t| t.largest_files(limit, ext.as_deref(), tags.unwrap_or(0)))
 }
 
 #[tauri::command]
@@ -242,45 +243,61 @@ fn open_item(id: u32, state: State<AppState>) -> Result<(), String> {
     tauri_plugin_opener::open_path(p.to_string_lossy().as_ref(), None::<&str>).map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
-struct TrashResult {
-    removed: u32,
-    failed: Vec<String>,
+#[tauri::command]
+fn set_tag_filter(mask: u8, state: State<AppState>) -> Result<u32, String> {
+    with_tree(&state, |t| {
+        t.set_filter(mask);
+        t.row_count()
+    })
 }
 
 #[tauri::command]
-async fn trash(ids: Vec<u32>, state: State<'_, AppState>) -> Result<TrashResult, String> {
-    let mut items = Vec::new();
-    for id in ids {
-        if id != 0 {
-            items.push((id, path_for(&state, id)?));
-        }
-    }
-    let ctx = trash_context();
-    let mut removed = 0;
-    let mut failed = Vec::new();
-    for (id, path) in items {
-        match ctx.delete(&path) {
-            Ok(()) => {
-                with_tree(&state, |t| t.remove(id))?;
-                removed += 1;
-            }
-            Err(e) => failed.push(format!("{}: {e}", path.display())),
-        }
-    }
-    Ok(TrashResult { removed, failed })
+fn toggle_deep(id: u32, open: bool, state: State<AppState>) -> Result<u32, String> {
+    with_tree(&state, |t| {
+        t.toggle_deep(id, open);
+        t.row_count()
+    })
 }
 
-fn trash_context() -> trash::TrashContext {
-    #[allow(unused_mut)]
-    let mut ctx = trash::TrashContext::default();
-    #[cfg(target_os = "macos")]
-    {
-        // sem pedir permissão para controlar o Finder
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    ctx
+#[tauri::command]
+fn scan_stats(state: State<AppState>) -> Result<stats::Stats, String> {
+    with_tree(&state, |t| stats::compute(t))
+}
+
+#[tauri::command]
+fn selection_stats(ids: Vec<u32>, state: State<AppState>) -> Result<SelStats, String> {
+    with_tree(&state, |t| t.selection_stats(&ids))
+}
+
+#[tauri::command]
+fn ids_in_range(start: u32, end: u32, state: State<AppState>) -> Result<Vec<u32>, String> {
+    with_tree(&state, |t| t.ids_in_range(start, end))
+}
+
+#[tauri::command]
+fn paths_of(ids: Vec<u32>, state: State<AppState>) -> Result<Vec<String>, String> {
+    with_tree(&state, |t| {
+        ids.iter()
+            .filter_map(|&id| t.path_of(id))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+// ---------- Acesso Total ao Disco ----------
+
+#[tauri::command]
+fn full_disk_access() -> bool {
+    disk::has_full_disk_access()
+}
+
+#[tauri::command]
+fn open_full_disk_access_settings() -> Result<(), String> {
+    tauri_plugin_opener::open_url(
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -309,7 +326,14 @@ pub fn run() {
             node_path,
             reveal,
             open_item,
-            trash,
+            selection_stats,
+            set_tag_filter,
+            toggle_deep,
+            scan_stats,
+            ids_in_range,
+            paths_of,
+            full_disk_access,
+            open_full_disk_access_settings,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Scryer");

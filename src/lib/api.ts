@@ -1,6 +1,12 @@
 // Chamadas para o lado Rust (src-tauri/src/lib.rs).
 import { invoke } from "@tauri-apps/api/core";
 
+export interface Tag {
+  name: string;
+  /** 0 sem cor, 1 cinza, 2 verde, 3 roxo, 4 azul, 5 amarelo, 6 vermelho, 7 laranja */
+  color: number;
+}
+
 export interface Volume {
   name: string;
   path: string;
@@ -52,6 +58,7 @@ export interface Row {
   mtime: number;
   pct: number;
   unreadable: boolean;
+  tags: Tag[];
 }
 
 export interface FileRow {
@@ -61,6 +68,7 @@ export interface FileRow {
   size: number;
   alloc: number;
   mtime: number;
+  tags: Tag[];
 }
 
 export interface TypeRow {
@@ -70,7 +78,78 @@ export interface TypeRow {
   alloc: number;
 }
 
-export type SortKey = "size" | "name" | "files" | "modified";
+export interface Brief {
+  name: string;
+  alloc: number;
+  mtime: number;
+}
+
+export interface ItemDetail {
+  id: number;
+  name: string;
+  path: string;
+  is_dir: boolean;
+  ext: string;
+  mtime: number;
+  created: number;
+  pct_parent: number;
+  tags: Tag[];
+  unreadable: boolean;
+}
+
+export interface SelStats {
+  count: number;
+  sel_dirs: number;
+  sel_files: number;
+  alloc: number;
+  size: number;
+  files: number;
+  dirs: number;
+  pct_total: number;
+  largest: Brief | null;
+  oldest: Brief | null;
+  item: ItemDetail | null;
+}
+
+export interface Bucket {
+  label: string;
+  count: number;
+  alloc: number;
+}
+
+export interface NamedItem {
+  id: number;
+  name: string;
+  is_dir: boolean;
+  alloc: number;
+  color: number;
+}
+
+export interface Stats {
+  alloc: number;
+  size: number;
+  files: number;
+  dirs: number;
+  avg_file: number;
+  median_file: number;
+  largest_file: NamedItem | null;
+  max_depth: number;
+  empty_dirs: number;
+  empty_files: number;
+  tagged: number;
+  errors: number;
+  top_items: NamedItem[];
+  top_rest: number;
+  categories: Bucket[];
+  size_buckets: Bucket[];
+  age_buckets: Bucket[];
+  years: Bucket[];
+  extensions: Bucket[];
+  /** índice = cor da tag (1..7) */
+  tags: Bucket[];
+}
+
+export type SortKey = "size" | "name" | "files" | "modified" | "tag";
 
 export const api = {
   volumes: () => invoke<Volume[]>("volumes"),
@@ -84,10 +163,18 @@ export const api = {
   setSort: (key: SortKey, desc: boolean) => invoke<number>("set_sort", { key, desc }),
   revealInTree: (id: number) => invoke<number | null>("reveal_in_tree", { id }),
   indexOf: (id: number) => invoke<number | null>("index_of", { id }),
-  largestFiles: (limit: number, ext?: string | null) => invoke<FileRow[]>("largest_files", { limit, ext: ext ?? null }),
+  largestFiles: (limit: number, ext: string | null, tags: number) =>
+    invoke<FileRow[]>("largest_files", { limit, ext, tags }),
+  setTagFilter: (mask: number) => invoke<number>("set_tag_filter", { mask }),
+  toggleDeep: (id: number, open: boolean) => invoke<number>("toggle_deep", { id, open }),
+  scanStats: () => invoke<Stats>("scan_stats"),
   fileTypes: () => invoke<TypeRow[]>("file_types"),
   nodePath: (id: number) => invoke<string>("node_path", { id }),
   reveal: (id: number) => invoke<void>("reveal", { id }),
   openItem: (id: number) => invoke<void>("open_item", { id }),
-  trash: (ids: number[]) => invoke<{ removed: number; failed: string[] }>("trash", { ids }),
+  selectionStats: (ids: number[]) => invoke<SelStats>("selection_stats", { ids }),
+  idsInRange: (start: number, end: number) => invoke<number[]>("ids_in_range", { start, end }),
+  pathsOf: (ids: number[]) => invoke<string[]>("paths_of", { ids }),
+  fullDiskAccess: () => invoke<boolean>("full_disk_access"),
+  openFullDiskAccessSettings: () => invoke<void>("open_full_disk_access_settings"),
 };

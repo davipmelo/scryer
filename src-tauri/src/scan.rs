@@ -1,7 +1,7 @@
 //! Varredura paralela de uma pasta. Cada subpasta vira uma tarefa no rayon; o resultado é uma árvore
 //! temporária que depois é achatada em `Tree`.
 
-use crate::disk::AllocSizer;
+use crate::disk::{AllocSizer, Tag};
 use crate::tree::{Node, Tree, NO_PARENT};
 use rayon::prelude::*;
 use std::collections::{HashSet, VecDeque};
@@ -39,15 +39,32 @@ struct Tmp {
     files: u64,
     dirs: u64,
     mtime: i64,
+    created: i64,
+    tags: Option<Box<[Tag]>>,
     children: Vec<Tmp>,
 }
 
-fn mtime_of(md: &Metadata) -> i64 {
-    md.modified()
-        .ok()
+/// Dados da própria pasta que vêm de quem a encontrou (a pasta pai).
+struct DirInfo {
+    name: String,
+    mtime: i64,
+    created: i64,
+    tags: Option<Box<[Tag]>>,
+}
+
+fn secs(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    t.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn mtime_of(md: &Metadata) -> i64 {
+    secs(md.modified())
+}
+
+fn created_of(md: &Metadata) -> i64 {
+    secs(md.created())
 }
 
 #[cfg(unix)]
@@ -64,16 +81,18 @@ fn is_duplicate_link(_ctx: &Ctx, _md: &Metadata) -> bool {
     false
 }
 
-fn scan_dir(path: &Path, name: String, own_mtime: i64, ctx: &Ctx) -> Tmp {
+fn scan_dir(path: &Path, info: DirInfo, ctx: &Ctx) -> Tmp {
     let mut node = Tmp {
-        name,
+        name: info.name,
         is_dir: true,
         unreadable: false,
         size: 0,
         alloc: 0,
         files: 0,
         dirs: 0,
-        mtime: own_mtime,
+        mtime: info.mtime,
+        created: info.created,
+        tags: info.tags,
         children: Vec::new(),
     };
     if ctx.progress.cancel.load(Relaxed) {
@@ -92,7 +111,7 @@ fn scan_dir(path: &Path, name: String, own_mtime: i64, ctx: &Ctx) -> Tmp {
         }
     };
 
-    let mut subdirs: Vec<(PathBuf, String, i64)> = Vec::new();
+    let mut subdirs: Vec<(PathBuf, DirInfo)> = Vec::new();
     let mut files_alloc = 0u64;
     for entry in rd {
         let Ok(entry) = entry else {
@@ -112,15 +131,16 @@ fn scan_dir(path: &Path, name: String, own_mtime: i64, ctx: &Ctx) -> Tmp {
                 continue;
             }
         };
+        let p = entry.path();
         if ft.is_dir() {
-            let p = entry.path();
             if ctx.skip.iter().any(|s| s == &p) {
                 continue;
             }
-            subdirs.push((p, name, mtime_of(&md)));
+            let info = DirInfo { name, mtime: mtime_of(&md), created: created_of(&md), tags: crate::disk::tags(&p) };
+            subdirs.push((p, info));
         } else {
             let dup = is_duplicate_link(ctx, &md);
-            let alloc = if dup { 0 } else { ctx.sizer.alloc(&|| entry.path(), &md) };
+            let alloc = if dup { 0 } else { ctx.sizer.alloc(&|| p.clone(), &md) };
             let size = md.len();
             files_alloc += alloc;
             node.children.push(Tmp {
@@ -132,6 +152,8 @@ fn scan_dir(path: &Path, name: String, own_mtime: i64, ctx: &Ctx) -> Tmp {
                 files: 0,
                 dirs: 0,
                 mtime: mtime_of(&md),
+                created: created_of(&md),
+                tags: crate::disk::tags(&p),
                 children: Vec::new(),
             });
         }
@@ -143,7 +165,7 @@ fn scan_dir(path: &Path, name: String, own_mtime: i64, ctx: &Ctx) -> Tmp {
 
     let sub: Vec<Tmp> = subdirs
         .into_par_iter()
-        .map(|(p, n, m)| scan_dir(&p, n, m, ctx))
+        .map(|(p, info)| scan_dir(&p, info, ctx))
         .collect();
     node.children.extend(sub);
 
@@ -183,7 +205,8 @@ pub fn scan(root: &Path, progress: &Progress) -> Result<Option<Tree>, String> {
         .stack_size(32 * 1024 * 1024)
         .build()
         .map_err(|e| e.to_string())?;
-    let tmp = pool.install(|| scan_dir(root, display_name, mtime_of(&md), &ctx));
+    let info = DirInfo { name: display_name, mtime: mtime_of(&md), created: created_of(&md), tags: crate::disk::tags(root) };
+    let tmp = pool.install(|| scan_dir(root, info, &ctx));
 
     if progress.cancel.load(Relaxed) {
         return Ok(None);
@@ -216,10 +239,14 @@ fn flatten(root: Tmp, root_path: PathBuf) -> Tree {
             files: t.files,
             dirs: t.dirs,
             mtime: t.mtime,
+            created: t.created,
+            tagmask: crate::tree::tag_mask(t.tags.as_deref()),
+            submask: 0,
+            color: crate::tree::tag_color(t.tags.as_deref()),
+            tags: t.tags,
             depth,
             is_dir: t.is_dir,
             unreadable: t.unreadable,
-            removed: false,
         });
         for (i, c) in t.children.into_iter().enumerate() {
             queue.push_back((c, id, depth.saturating_add(1), i == 0));
@@ -272,19 +299,30 @@ mod tests {
         assert_eq!(names[0], "grande");
 
         // maiores arquivos e tipos
-        let big = t.largest_files(2, None);
+        let big = t.largest_files(2, None, 0);
         assert_eq!(big[0].name, "a.bin");
         assert_eq!(big.len(), 2);
         assert_eq!(t.file_types()[0].ext, "bin");
 
-        // caminho e remoção
-        let id_grande = t.rows(0, 20).into_iter().find(|r| r.name == "grande").unwrap().id;
+        // caminho e estatísticas da seleção (pasta + arquivo dentro dela não conta duas vezes)
+        let all = t.rows(0, 20);
+        let id_grande = all.iter().find(|r| r.name == "grande").unwrap().id;
+        let id_a = all.iter().find(|r| r.name == "a.bin").unwrap().id;
+        let id_solto = all.iter().find(|r| r.name == "solto.raw").unwrap().id;
         assert_eq!(t.path_of(id_grande).unwrap(), base.join("grande"));
-        t.remove(id_grande);
-        assert_eq!(t.root().size, 60_000);
-        assert_eq!(t.root().files, 2);
-        assert_eq!(t.root().dirs, 2);
-        assert_eq!(t.largest_files(10, None).len(), 2);
+        let st = t.selection_stats(&[id_grande, id_a, id_solto]);
+        assert_eq!(st.count, 2);
+        assert_eq!(st.size, 550_000);
+        assert_eq!(st.files, 3);
+        assert_eq!(t.ids_in_range(0, 3).len(), 3);
+
+        // estatísticas
+        let st = crate::stats::compute(&t);
+        assert_eq!(st.files, 4);
+        assert_eq!(st.empty_dirs, 1);
+        assert_eq!(st.top_items[0].name, "grande");
+        assert_eq!(st.extensions[0].label, "bin");
+        assert_eq!(st.categories.iter().map(|c| c.count).sum::<u64>(), 4);
 
         fs::remove_dir_all(&base).unwrap();
     }

@@ -145,8 +145,8 @@
     flex: none;
   }
   .vicon.home {
-    color: var(--accent-2);
-    background: color-mix(in srgb, var(--accent-2) 14%, transparent);
+    color: var(--text);
+    background: var(--bar-track);
   }
   .vmain {
     display: flex;

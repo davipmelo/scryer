@@ -1,53 +1,31 @@
-/* Cores e medidas do app. O tema escuro segue o sistema. */
+/* Cores e medidas do app. Sempre escuro: grafite com destaques em âmbar. */
 :root {
-  --bg: #f4f5f8;
-  --panel: #ffffff;
-  --panel-2: #f8f9fb;
-  --text: #1a1d24;
-  --muted: #6a7180;
-  --faint: #9aa1ad;
-  --line: #e5e7ec;
-  --line-strong: #d6d9e0;
-  --accent: #4b67f2;
-  --accent-2: #1fae94;
-  --accent-soft: rgba(75, 103, 242, 0.1);
-  --sel: rgba(75, 103, 242, 0.14);
-  --hover: rgba(20, 30, 60, 0.045);
-  --danger: #e0473c;
-  --warn: #c98a12;
-  --bar-track: #eceef3;
-  --folder: #5b7cfa;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.06);
-  --shadow-pop: 0 8px 30px rgba(16, 24, 40, 0.18), 0 1px 3px rgba(16, 24, 40, 0.1);
+  --bg: #0d0d0e;
+  --panel: #151516;
+  --panel-2: #1b1b1d;
+  --text: #ececee;
+  --muted: #8e8e94;
+  --faint: #5f5f66;
+  --line: #242427;
+  --line-strong: #313135;
+  --accent: #ffb627;
+  --accent-2: #f08c00;
+  --accent-text: #1a1200;
+  --accent-soft: rgba(255, 182, 39, 0.12);
+  --sel: rgba(255, 182, 39, 0.15);
+  --sel-line: rgba(255, 182, 39, 0.45);
+  --hover: rgba(255, 255, 255, 0.035);
+  --danger: #ff6b5f;
+  --warn: #ffb627;
+  --bar-track: #252528;
+  --folder: #7d7d84;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 16px rgba(0, 0, 0, 0.3);
+  --shadow-pop: 0 10px 36px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.5);
   --radius: 10px;
+  --scrollbar: 11px;
   --row-h: 30px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111318;
-    --panel: #181b21;
-    --panel-2: #1d2027;
-    --text: #e7e9ee;
-    --muted: #8e95a3;
-    --faint: #626a78;
-    --line: #262a33;
-    --line-strong: #323743;
-    --accent: #7d97ff;
-    --accent-2: #45d6b5;
-    --accent-soft: rgba(125, 151, 255, 0.14);
-    --sel: rgba(125, 151, 255, 0.2);
-    --hover: rgba(255, 255, 255, 0.04);
-    --danger: #ff6b5f;
-    --warn: #f0b443;
-    --bar-track: #262a33;
-    --folder: #7d97ff;
-    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
-    --shadow-pop: 0 10px 36px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
-    color-scheme: dark;
-  }
+  color-scheme: dark;
 }
 
 * {
@@ -111,7 +89,8 @@ button {
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-text);
+  font-weight: 600;
 }
 .btn.primary:hover {
   filter: brightness(1.07);
@@ -160,7 +139,7 @@ button {
 .seg button.on {
   background: var(--panel);
   color: var(--text);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
 
 /* barra de proporção */
@@ -194,7 +173,7 @@ button {
   display: grid;
   align-items: center;
   height: 32px;
-  padding: 0 12px;
+  padding: 0 calc(12px + var(--scrollbar)) 0 12px;
   border-bottom: 1px solid var(--line);
   background: var(--panel-2);
   color: var(--muted);
@@ -218,15 +197,31 @@ button {
 .thead > button:hover {
   color: var(--text);
 }
-.thead > button.right {
+.thead > button.right,
+.thead > .h.right {
   justify-content: flex-end;
+  text-align: right;
+}
+.thead > button.center,
+.thead > .h.center {
+  justify-content: center;
+  text-align: center;
+}
+.thead > .h {
+  padding: 0 6px;
+}
+/* seta de ordenação num espaço fixo: o texto do cabeçalho não pula ao ordenar */
+.thead .arrow {
+  display: inline-block;
+  width: 10px;
+  text-align: center;
 }
 .thead > button.on {
   color: var(--accent);
 }
 .tbody {
   flex: 1;
-  overflow-y: auto;
+  overflow-y: scroll;
   overflow-x: hidden;
   outline: none;
 }
@@ -253,12 +248,19 @@ button {
 .tr .right {
   text-align: right;
 }
+.tr .center {
+  display: flex;
+  justify-content: center;
+}
 .tr .muted {
   color: var(--muted);
 }
 
 .tbody::-webkit-scrollbar {
-  width: 11px;
+  width: var(--scrollbar);
+}
+.tbody::-webkit-scrollbar-track {
+  background: transparent;
 }
 .tbody::-webkit-scrollbar-thumb {
   background: var(--line-strong);

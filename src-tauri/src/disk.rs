@@ -193,3 +193,74 @@ pub fn space_for(path: &Path) -> (u64, u64) {
     }
     best.map(|(_, t, f)| (t, f)).unwrap_or((0, 0))
 }
+
+// ---------- tags do Finder ----------
+
+/// Uma tag do Finder: nome e cor (0 = sem cor, 1 cinza, 2 verde, 3 roxo, 4 azul, 5 amarelo, 6 vermelho, 7 laranja).
+#[derive(Serialize, Clone)]
+pub struct Tag {
+    pub name: String,
+    pub color: u8,
+}
+
+/// Tags de um arquivo ou pasta, na ordem em que foram aplicadas (a última define a cor da pasta no Finder).
+#[cfg(target_os = "macos")]
+pub fn tags(path: &Path) -> Option<Box<[Tag]>> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let attr = c"com.apple.metadata:_kMDItemUserTags";
+    let mut buf = vec![0u8; 512];
+    let mut n = unsafe {
+        libc::getxattr(c.as_ptr(), attr.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, libc::XATTR_NOFOLLOW)
+    };
+    if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
+        // lista de tags grande: pergunta o tamanho e lê de novo
+        let need = unsafe { libc::getxattr(c.as_ptr(), attr.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) };
+        if need <= 0 {
+            return None;
+        }
+        buf.resize(need as usize, 0);
+        n = unsafe {
+            libc::getxattr(c.as_ptr(), attr.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, libc::XATTR_NOFOLLOW)
+        };
+    }
+    if n <= 0 {
+        return None;
+    }
+    let list: Vec<String> = plist::from_bytes(&buf[..n as usize]).ok()?;
+    let tags: Vec<Tag> = list
+        .into_iter()
+        .map(|s| match s.rsplit_once('\n') {
+            Some((name, c)) => Tag { name: name.to_string(), color: c.trim().parse().unwrap_or(0).min(7) },
+            None => Tag { name: s, color: 0 },
+        })
+        .collect();
+    if tags.is_empty() {
+        None
+    } else {
+        Some(tags.into_boxed_slice())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tags(_path: &Path) -> Option<Box<[Tag]>> {
+    None
+}
+
+// ---------- Acesso Total ao Disco (macOS) ----------
+
+/// Sem Acesso Total ao Disco o macOS não deixa ler o banco de permissões do sistema; é o jeito
+/// padrão de saber se o acesso foi dado (sem disparar nenhum pedido).
+#[cfg(target_os = "macos")]
+pub fn has_full_disk_access() -> bool {
+    if std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok() {
+        return true;
+    }
+    home_dir().is_some_and(|h| std::fs::read_dir(h.join("Library/Safari")).is_ok())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_full_disk_access() -> bool {
+    true
+}

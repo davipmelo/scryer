@@ -2,64 +2,116 @@
   import { api, type FileRow } from "./api";
   import { bytes, date, dateLong, isMac } from "./format";
   import Icon from "./Icon.svelte";
+  import TagDots from "./TagDots.svelte";
 
   let {
-    rev,
     ext,
+    tagFilter,
     onClearExt,
     onMenu,
-    onTrash,
     onReveal,
-    onSelect,
+    onSelection,
   }: {
-    rev: number;
     ext: string | null;
+    tagFilter: number;
     onClearExt: () => void;
-    onMenu: (e: MouseEvent, f: FileRow) => void;
-    onTrash: (f: FileRow) => void;
-    onReveal: (f: FileRow) => void;
-    onSelect: (f: FileRow | null) => void;
+    onMenu: (e: MouseEvent, f: FileRow, ids: number[]) => void;
+    onReveal: (id: number) => void;
+    onSelection: (ids: number[], cursor: number | null) => void;
   } = $props();
 
   const LIMIT = 1000;
   let files = $state<FileRow[]>([]);
   let loaded = $state(false);
-  let sel = $state(-1);
+  let selected = $state<Set<number>>(new Set()); // posições na lista
+  let cursor = $state(-1);
+  let anchor = -1;
   let body = $state<HTMLDivElement>();
 
   $effect(() => {
-    rev;
     const e = ext;
-    api.largestFiles(LIMIT, e).then((r) => {
+    const tf = tagFilter;
+    api.largestFiles(LIMIT, e, tf).then((r) => {
       files = r;
       loaded = true;
-      sel = Math.min(sel, r.length - 1);
-      if (sel < 0 && r.length) sel = 0;
-      onSelect(files[sel] ?? null);
+      selected = r.length ? new Set([0]) : new Set();
+      cursor = anchor = r.length ? 0 : -1;
+      emit();
     });
   });
 
-  function pick(i: number) {
-    sel = i;
-    onSelect(files[i] ?? null);
+  function emit() {
+    onSelection(
+      [...selected].map((i) => files[i]?.id).filter((x): x is number => x != null),
+      files[cursor]?.id ?? null,
+    );
+  }
+
+  function show(i: number) {
     const el = body?.querySelectorAll(".tr")[i] as HTMLElement | undefined;
     el?.scrollIntoView({ block: "nearest" });
   }
 
-  function onKey(e: KeyboardEvent) {
-    const f = files[sel];
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      pick(Math.min(files.length - 1, sel + 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      pick(Math.max(0, sel - 1));
-    } else if (e.key === "Enter" && f) {
-      onReveal(f);
-    } else if (f && (e.key === "Delete" || (isMac && e.metaKey && e.key === "Backspace"))) {
-      e.preventDefault();
-      onTrash(f);
+  function range(a: number, b: number) {
+    const out: number[] = [];
+    for (let k = Math.min(a, b); k <= Math.max(a, b); k++) out.push(k);
+    return out;
+  }
+
+  function click(e: MouseEvent, i: number) {
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (e.shiftKey) {
+      const r = range(anchor < 0 ? i : anchor, i);
+      selected = mod ? new Set([...selected, ...r]) : new Set(r);
+    } else if (mod) {
+      const s = new Set(selected);
+      if (s.has(i)) s.delete(i);
+      else s.add(i);
+      selected = s;
+      anchor = i;
+    } else {
+      selected = new Set([i]);
+      anchor = i;
     }
+    cursor = i;
+    emit();
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const go = (to: number) => {
+      e.preventDefault();
+      to = Math.max(0, Math.min(files.length - 1, to));
+      if (e.shiftKey) selected = new Set(range(anchor < 0 ? to : anchor, to));
+      else {
+        selected = new Set([to]);
+        anchor = to;
+      }
+      cursor = to;
+      show(to);
+      emit();
+    };
+    if (e.key === "ArrowDown") go(cursor + 1);
+    else if (e.key === "ArrowUp") go(cursor - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(files.length - 1);
+    else if (e.key === "Enter" && files[cursor]) onReveal(files[cursor].id);
+    else if (mod && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      selected = new Set(files.map((_, k) => k));
+      emit();
+    }
+  }
+
+  function menu(e: MouseEvent, i: number) {
+    e.preventDefault();
+    if (!selected.has(i)) {
+      selected = new Set([i]);
+      anchor = i;
+    }
+    cursor = i;
+    emit();
+    onMenu(e, files[i], [...selected].map((k) => files[k].id));
   }
 </script>
 
@@ -71,37 +123,38 @@
         <button onclick={onClearExt} title="Mostrar todos"><Icon name="close" size={12} /></button>
       </span>
     {:else}
-      <span class="hint">Os {LIMIT.toLocaleString("pt-BR")} maiores arquivos de toda a pasta varrida</span>
+      <span class="hint">Os {LIMIT.toLocaleString("pt-BR")} maiores arquivos de toda a pasta varrida{tagFilter ? ", só com as tags do filtro" : ""}</span>
     {/if}
   </div>
 
   <div class="table">
     <div class="thead cols">
       <div class="h">Nome</div>
+      <div class="h center">Tags</div>
       <div class="h">Pasta</div>
       <div class="h right">Tamanho</div>
       <div class="h right">Modificado</div>
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="tbody" bind:this={body} tabindex="0" role="listbox" onkeydown={onKey}>
+    <div class="tbody" bind:this={body} tabindex="0" role="listbox" aria-multiselectable="true" onkeydown={onKey}>
       {#each files as f, i (f.id)}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <div
           class="tr cols"
-          class:sel={i === sel}
+          class:sel={selected.has(i)}
           role="option"
-          aria-selected={i === sel}
+          aria-selected={selected.has(i)}
           tabindex="-1"
           title={`${f.folder}\nOcupa no disco: ${bytes(f.alloc)}\nModificado: ${dateLong(f.mtime)}`}
-          onclick={() => pick(i)}
-          ondblclick={() => onReveal(f)}
-          oncontextmenu={(e) => {
-            e.preventDefault();
-            pick(i);
-            onMenu(e, f);
-          }}
+          onclick={(e) => click(e, i)}
+          ondblclick={() => onReveal(f.id)}
+          oncontextmenu={(e) => menu(e, i)}
         >
-          <div class="name"><span class="ficon"><Icon name="file" /></span><span class="label">{f.name}</span></div>
+          <div class="name">
+            <span class="ficon"><Icon name="file" /></span>
+            <span class="label">{f.name}</span>
+          </div>
+          <div class="center"><TagDots tags={f.tags} /></div>
           <!-- ‎: mantém as barras no lugar certo com o texto cortado pela esquerda -->
           <div class="muted folder">{`‎${f.folder}‎`}</div>
           <div class="right num size">{bytes(f.alloc)}</div>
@@ -153,24 +206,24 @@
   .chip button:hover {
     background: var(--accent-soft);
   }
+  /* Nome | Tags | Pasta | Tamanho | Modificado */
   .cols {
-    grid-template-columns: minmax(200px, 1.1fr) minmax(160px, 1.4fr) 96px 100px;
-  }
-  .h {
-    padding: 0 6px;
-  }
-  .h.right {
-    text-align: right;
+    grid-template-columns: minmax(200px, 1.1fr) 64px minmax(160px, 1.4fr) 92px 104px;
   }
   .name {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
   .ficon {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    flex: none;
     color: var(--faint);
   }
   .label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }

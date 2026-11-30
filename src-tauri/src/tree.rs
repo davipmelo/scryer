@@ -1,9 +1,10 @@
 //! A árvore varrida, guardada como um vetor de nós, e a "visão" (quais pastas estão abertas e em
 //! que ordem), que vira uma lista de linhas para a interface pedir aos pedaços.
 
+use crate::disk::Tag;
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub const NO_PARENT: u32 = u32::MAX;
@@ -23,10 +24,18 @@ pub struct Node {
     pub dirs: u64,
     /// Última modificação (para pastas, a mais recente de tudo o que tem dentro).
     pub mtime: i64,
+    /// Data de criação do próprio item.
+    pub created: i64,
+    /// Tags do Finder (só no macOS).
+    pub tags: Option<Box<[Tag]>>,
+    /// Cores das tags do próprio item (bit 1..7) e de tudo o que tem dentro dele.
+    pub tagmask: u8,
+    pub submask: u8,
+    /// Cor da pasta no Finder: a da última tag com cor (0 = nenhuma).
+    pub color: u8,
     pub depth: u16,
     pub is_dir: bool,
     pub unreadable: bool,
-    pub removed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +44,7 @@ pub enum SortKey {
     Name,
     Files,
     Modified,
+    Tag,
 }
 
 impl SortKey {
@@ -43,6 +53,7 @@ impl SortKey {
             "name" => SortKey::Name,
             "files" => SortKey::Files,
             "modified" => SortKey::Modified,
+            "tag" => SortKey::Tag,
             _ => SortKey::Size,
         }
     }
@@ -59,6 +70,8 @@ pub struct Tree {
     rows: Vec<u32>,
     sort: SortKey,
     desc: bool,
+    /// Filtro por cor de tag (bits 1..7; 0 = sem filtro).
+    filter: u8,
 }
 
 #[derive(Serialize)]
@@ -78,6 +91,7 @@ pub struct Row {
     /// Fração do espaço da pasta pai (0..1).
     pub pct: f64,
     pub unreadable: bool,
+    pub tags: Vec<Tag>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +102,7 @@ pub struct FileRow {
     pub size: u64,
     pub alloc: u64,
     pub mtime: i64,
+    pub tags: Vec<Tag>,
 }
 
 #[derive(Serialize)]
@@ -111,7 +126,16 @@ impl Tree {
             rows: Vec::new(),
             sort: SortKey::Size,
             desc: true,
+            filter: 0,
         };
+        // cores de tag de cada subárvore: os filhos vêm depois dos pais no vetor
+        for i in (0..n).rev() {
+            let (m, p) = (t.nodes[i].tagmask | t.nodes[i].submask, t.nodes[i].parent);
+            t.nodes[i].submask = m;
+            if p != NO_PARENT {
+                t.nodes[p as usize].submask |= m;
+            }
+        }
         t.sort_all();
         t.set_level(1);
         t
@@ -119,11 +143,6 @@ impl Tree {
 
     pub fn root(&self) -> &Node {
         &self.nodes[0]
-    }
-
-    fn kids_of(&self, id: u32) -> &[u32] {
-        let n = &self.nodes[id as usize];
-        &self.kids[n.kid_start as usize..(n.kid_start + n.kid_len) as usize]
     }
 
     // ---------- ordenação ----------
@@ -145,6 +164,15 @@ impl Tree {
                 SortKey::Size => x.alloc.cmp(&y.alloc).then(x.size.cmp(&y.size)),
                 SortKey::Files => x.files.cmp(&y.files).then(x.alloc.cmp(&y.alloc)),
                 SortKey::Modified => x.mtime.cmp(&y.mtime),
+                SortKey::Tag => {
+                    // ordem das cores do Finder; itens sem tag sempre no fim
+                    let (rx, ry) = (TAG_RANK[x.color as usize], TAG_RANK[y.color as usize]);
+                    if (rx == 99) != (ry == 99) {
+                        return rx.cmp(&ry);
+                    }
+                    let o = if desc { ry.cmp(&rx) } else { rx.cmp(&ry) };
+                    return o.then(y.alloc.cmp(&x.alloc)).then_with(|| cmp_name(&x.name, &y.name));
+                }
                 SortKey::Name => {
                     // pastas antes dos arquivos, nome sem diferenciar maiúsculas
                     return y.is_dir.cmp(&x.is_dir).then_with(|| {
@@ -169,17 +197,54 @@ impl Tree {
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
-        let mut stack = vec![0u32];
-        while let Some(id) = stack.pop() {
+        let f = self.filter;
+        // com filtro: só aparece o que tem a cor (ou tem algo com a cor dentro), e tudo dentro de um item que tem a cor
+        let mut stack = vec![(0u32, f == 0)];
+        while let Some((id, show_all)) = stack.pop() {
             self.rows.push(id);
             if self.expanded[id as usize] {
                 let n = &self.nodes[id as usize];
+                let inside = show_all || n.tagmask & f != 0;
                 let s = n.kid_start as usize;
                 for &k in self.kids[s..s + n.kid_len as usize].iter().rev() {
-                    stack.push(k);
+                    if inside || self.nodes[k as usize].submask & f != 0 {
+                        stack.push((k, inside));
+                    }
                 }
             }
         }
+    }
+
+    /// Filtra por cores de tag. Abre o caminho até cada item com a cor; os itens com a cor ficam fechados.
+    pub fn set_filter(&mut self, mask: u8) {
+        self.filter = mask & 0b1111_1110;
+        if self.filter == 0 {
+            self.set_level(1);
+            return;
+        }
+        let f = self.filter;
+        for (i, n) in self.nodes.iter().enumerate() {
+            self.expanded[i] = n.is_dir && n.tagmask & f == 0 && n.submask & f != 0;
+        }
+        self.expanded[0] = true;
+        self.rebuild_rows();
+    }
+
+    /// Abre ou fecha a pasta e tudo dentro dela (Option/Alt + clique na setinha).
+    pub fn toggle_deep(&mut self, id: u32, open: bool) {
+        if (id as usize) >= self.nodes.len() {
+            return;
+        }
+        let mut stack = vec![id];
+        while let Some(x) = stack.pop() {
+            let n = &self.nodes[x as usize];
+            if n.is_dir {
+                self.expanded[x as usize] = open;
+                let s = n.kid_start as usize;
+                stack.extend_from_slice(&self.kids[s..s + n.kid_len as usize]);
+            }
+        }
+        self.rebuild_rows();
     }
 
     pub fn row_count(&self) -> u32 {
@@ -245,6 +310,7 @@ impl Tree {
                     mtime: n.mtime,
                     pct: if parent_alloc > 0 { n.alloc as f64 / parent_alloc as f64 } else { 0.0 },
                     unreadable: n.unreadable,
+                    tags: tags_of(n),
                 }
             })
             .collect()
@@ -269,12 +335,12 @@ impl Tree {
 
     // ---------- outras visões ----------
 
-    pub fn largest_files(&self, limit: usize, ext: Option<&str>) -> Vec<FileRow> {
+    pub fn largest_files(&self, limit: usize, ext: Option<&str>, tags: u8) -> Vec<FileRow> {
         let ext = ext.map(|e| e.to_lowercase());
         let mut ids: Vec<u32> = (0..self.nodes.len() as u32)
             .filter(|&i| {
                 let n = &self.nodes[i as usize];
-                !n.is_dir && !n.removed && ext.as_deref().map_or(true, |e| ext_of(&n.name) == e)
+                !n.is_dir && (tags == 0 || n.tagmask & tags != 0) && ext.as_deref().map_or(true, |e| ext_of(&n.name) == e)
             })
             .collect();
         let by_size = |a: &u32, b: &u32| {
@@ -296,6 +362,7 @@ impl Tree {
                     size: n.size,
                     alloc: n.alloc,
                     mtime: n.mtime,
+                    tags: tags_of(n),
                 }
             })
             .collect()
@@ -304,7 +371,7 @@ impl Tree {
     pub fn file_types(&self) -> Vec<TypeRow> {
         let mut map: HashMap<String, TypeRow> = HashMap::new();
         for n in &self.nodes {
-            if n.is_dir || n.removed {
+            if n.is_dir {
                 continue;
             }
             let e = ext_of(&n.name);
@@ -318,50 +385,141 @@ impl Tree {
         v
     }
 
-    // ---------- remover (depois de mandar para a lixeira) ----------
+    // ---------- seleção ----------
 
-    pub fn remove(&mut self, id: u32) {
-        if id == 0 || self.nodes.get(id as usize).map_or(true, |n| n.removed) {
-            return;
-        }
-        let (alloc, size, files, dirs, parent) = {
-            let n = &self.nodes[id as usize];
-            if n.is_dir {
-                (n.alloc, n.size, n.files, n.dirs + 1, n.parent)
-            } else {
-                (n.alloc, n.size, 1, 0, n.parent)
+    /// Ids das linhas visíveis de `start` até `end` (para seleção com Shift e "selecionar tudo").
+    pub fn ids_in_range(&self, start: u32, end: u32) -> Vec<u32> {
+        let end = (end as usize).min(self.rows.len());
+        let start = (start as usize).min(end);
+        self.rows[start..end].to_vec()
+    }
+
+    /// Soma os itens selecionados. Um item que está dentro de outra pasta selecionada é ignorado,
+    /// para não contar o mesmo espaço duas vezes.
+    pub fn selection_stats(&self, ids: &[u32]) -> SelStats {
+        let set: HashSet<u32> = ids.iter().copied().filter(|&i| (i as usize) < self.nodes.len()).collect();
+        let inside_selected = |id: u32| {
+            let mut p = self.nodes[id as usize].parent;
+            while p != NO_PARENT {
+                if set.contains(&p) {
+                    return true;
+                }
+                p = self.nodes[p as usize].parent;
             }
+            false
         };
-        // tira o nó da lista de filhos do pai
-        {
-            let p = &self.nodes[parent as usize];
-            let s = p.kid_start as usize;
-            let e = s + p.kid_len as usize;
-            if let Some(pos) = self.kids[s..e].iter().position(|&k| k == id) {
-                self.kids[s + pos..e].rotate_left(1);
-                self.nodes[parent as usize].kid_len -= 1;
+        let mut st = SelStats::default();
+        let mut keep: Vec<u32> = set.iter().copied().filter(|&id| !inside_selected(id)).collect();
+        keep.sort_unstable();
+        let mut largest: Option<u32> = None;
+        let mut oldest: Option<u32> = None;
+        for &id in &keep {
+            let n = &self.nodes[id as usize];
+            st.count += 1;
+            st.alloc += n.alloc;
+            st.size += n.size;
+            if n.is_dir {
+                st.sel_dirs += 1;
+                st.files += n.files;
+                st.dirs += n.dirs;
+            } else {
+                st.sel_files += 1;
+                st.files += 1;
+            }
+            if largest.map_or(true, |l| n.alloc > self.nodes[l as usize].alloc) {
+                largest = Some(id);
+            }
+            if n.mtime > 0 && oldest.map_or(true, |o| n.mtime < self.nodes[o as usize].mtime) {
+                oldest = Some(id);
             }
         }
-        // desconta dos ancestrais
-        let mut cur = parent;
-        while cur != NO_PARENT {
-            let n = &mut self.nodes[cur as usize];
-            n.alloc = n.alloc.saturating_sub(alloc);
-            n.size = n.size.saturating_sub(size);
-            n.files = n.files.saturating_sub(files);
-            n.dirs = n.dirs.saturating_sub(dirs);
-            cur = n.parent;
+        let root = self.root().alloc;
+        st.pct_total = if root > 0 { st.alloc as f64 / root as f64 } else { 0.0 };
+        if keep.len() > 1 {
+            st.largest = largest.map(|id| self.brief(id));
+            st.oldest = oldest.map(|id| self.brief(id));
         }
-        // marca o nó e tudo dentro dele
-        let mut stack = vec![id];
-        while let Some(x) = stack.pop() {
-            self.nodes[x as usize].removed = true;
-            stack.extend_from_slice(self.kids_of(x));
+        if keep.len() == 1 {
+            let id = keep[0];
+            let n = &self.nodes[id as usize];
+            let parent_alloc = if n.parent == NO_PARENT { n.alloc } else { self.nodes[n.parent as usize].alloc };
+            st.item = Some(ItemDetail {
+                id,
+                name: if id == 0 { self.root_path.to_string_lossy().into_owned() } else { n.name.to_string() },
+                path: self.path_of(id).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                is_dir: n.is_dir,
+                ext: if n.is_dir { String::new() } else { ext_of(&n.name) },
+                mtime: n.mtime,
+                created: n.created,
+                pct_parent: if parent_alloc > 0 { n.alloc as f64 / parent_alloc as f64 } else { 0.0 },
+                tags: tags_of(n),
+                unreadable: n.unreadable,
+            });
         }
-        self.rebuild_rows();
+        st
+    }
+
+    fn brief(&self, id: u32) -> Brief {
+        let n = &self.nodes[id as usize];
+        Brief { name: n.name.to_string(), alloc: n.alloc, mtime: n.mtime }
     }
 }
 
+#[derive(Serialize, Default)]
+pub struct SelStats {
+    /// Itens contados (sem os que estão dentro de outra pasta selecionada).
+    pub count: u32,
+    pub sel_dirs: u32,
+    pub sel_files: u32,
+    pub alloc: u64,
+    pub size: u64,
+    /// Arquivos e pastas dentro da seleção (um arquivo selecionado conta como 1 arquivo).
+    pub files: u64,
+    pub dirs: u64,
+    pub pct_total: f64,
+    pub largest: Option<Brief>,
+    pub oldest: Option<Brief>,
+    /// Detalhes quando é um item só.
+    pub item: Option<ItemDetail>,
+}
+
+#[derive(Serialize)]
+pub struct Brief {
+    pub name: String,
+    pub alloc: u64,
+    pub mtime: i64,
+}
+
+#[derive(Serialize)]
+pub struct ItemDetail {
+    pub id: u32,
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub ext: String,
+    pub mtime: i64,
+    pub created: i64,
+    pub pct_parent: f64,
+    pub tags: Vec<Tag>,
+    pub unreadable: bool,
+}
+
+/// Posição de cada cor na ordem do Finder (vermelho, laranja, amarelo, verde, azul, roxo, cinza); 99 = sem tag.
+const TAG_RANK: [u8; 8] = [99, 6, 3, 5, 4, 2, 0, 1];
+
+pub fn tag_mask(tags: Option<&[Tag]>) -> u8 {
+    tags.unwrap_or(&[]).iter().filter(|t| t.color > 0).fold(0, |m, t| m | 1 << t.color)
+}
+
+pub fn tag_color(tags: Option<&[Tag]>) -> u8 {
+    tags.unwrap_or(&[]).iter().rev().find(|t| t.color > 0).map_or(0, |t| t.color)
+}
+
+fn tags_of(n: &Node) -> Vec<Tag> {
+    n.tags.as_deref().map(<[Tag]>::to_vec).unwrap_or_default()
+}
+
+/// Extensão em minúsculas (vazia se não tiver).
 pub fn ext_of(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.len() <= 12 && !ext.contains(' ') => {

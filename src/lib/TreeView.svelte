@@ -1,41 +1,43 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { api, type Row, type SortKey } from "./api";
-  import { bytes, count, date, dateLong, isMac, pct, plural } from "./format";
+  import { bytes, count, date, dateLong, folderColor, isMac, pct, plural } from "./format";
   import Icon from "./Icon.svelte";
+  import TagDots from "./TagDots.svelte";
 
   let {
-    rev,
     focus,
+    tagFilter,
     onMenu,
-    onTrash,
     onReveal,
-    onSelect,
+    onSelection,
   }: {
-    /** muda quando a árvore muda por fora (itens apagados) */
-    rev: number;
     /** pedido para mostrar um item na árvore */
     focus: { id: number; n: number } | null;
-    onMenu: (e: MouseEvent, row: Row) => void;
-    onTrash: (row: Row) => void;
-    onReveal: (row: Row) => void;
-    onSelect: (row: Row | null) => void;
+    /** cores de tag para filtrar (bits 1..7; 0 = sem filtro) */
+    tagFilter: number;
+    onMenu: (e: MouseEvent, row: Row, ids: number[]) => void;
+    onReveal: (id: number) => void;
+    /** ids selecionados e o item com o cursor (o último clicado) */
+    onSelection: (ids: number[], cursor: number | null) => void;
   } = $props();
 
   const RH = 30;
   const NO_PARENT = 4294967295;
-  const LEVELS = [1, 2, 3, 4, 5];
 
   let body = $state<HTMLDivElement>();
   let height = $state(500);
   let scrollTop = $state(0);
   let total = $state(0);
   let tick = $state(0); // muda quando chegam linhas novas
-  let level = $state(1); // 0 = tudo, -1 = abriu/fechou à mão
   let sort = $state<SortKey>("size");
   let desc = $state(true);
-  let selId = $state<number | null>(null);
-  let selIndex = $state(-1);
+
+  // seleção: por id (não muda quando a árvore abre/fecha); cursor e âncora também por id
+  let selected = $state<Set<number>>(new Set());
+  let cursorId = $state<number | null>(null);
+  let cursorIndex = $state(-1);
+  let anchorId: number | null = null;
 
   let cache = new Map<number, Row>();
   let gen = 0; // cada mudança de estrutura invalida respostas antigas
@@ -84,25 +86,17 @@
     });
   });
 
-  /** A estrutura mudou (abriu, fechou, ordenou, apagou): esquece as linhas e busca de novo. */
-  async function restructure(newTotal: number, keepId: number | null = selId) {
+  /** A estrutura mudou (abriu, fechou, ordenou): esquece as linhas e busca de novo. */
+  async function restructure(newTotal: number) {
     gen++;
     cache.clear();
     pending.clear();
     total = newTotal;
-    if (keepId != null) {
-      const idx = await api.indexOf(keepId);
-      if (idx != null) {
-        selIndex = idx;
-      } else {
-        selId = null;
-        selIndex = Math.min(selIndex, total - 1);
-        const r = selIndex >= 0 ? await rowAt(selIndex) : undefined;
-        if (r) selId = r.id;
-      }
+    if (cursorId != null) {
+      const idx = await api.indexOf(cursorId);
+      cursorIndex = idx ?? -1;
     }
     await fetchRange(first - 60, last + 120);
-    emitSelect();
   }
 
   async function rowAt(i: number): Promise<Row | undefined> {
@@ -111,17 +105,54 @@
     return cache.get(i);
   }
 
-  function emitSelect() {
-    onSelect(selIndex >= 0 ? (cache.get(selIndex) ?? null) : null);
+  function emit() {
+    onSelection([...selected], cursorId);
   }
 
-  async function select(i: number, scroll = true) {
+  function setCursor(i: number, id: number, scroll = true) {
+    cursorIndex = i;
+    cursorId = id;
+    if (scroll) scrollIntoView(i);
+  }
+
+  /** Seleciona só um item (clique simples, setas sem Shift). */
+  async function selectOnly(i: number, scroll = true) {
     const r = await rowAt(i);
     if (!r) return;
-    selIndex = i;
-    selId = r.id;
-    if (scroll) scrollIntoView(i);
-    emitSelect();
+    selected = new Set([r.id]);
+    anchorId = r.id;
+    setCursor(i, r.id, scroll);
+    emit();
+  }
+
+  /** Seleciona da âncora até `i` (Shift). Com `add`, soma à seleção que já existe. */
+  async function selectRange(i: number, add: boolean) {
+    const r = await rowAt(i);
+    if (!r) return;
+    let a = anchorId != null ? await api.indexOf(anchorId) : null;
+    if (a == null) {
+      a = i;
+      anchorId = r.id;
+    }
+    const ids = await api.idsInRange(Math.min(a, i), Math.max(a, i) + 1);
+    selected = add ? new Set([...selected, ...ids]) : new Set(ids);
+    setCursor(i, r.id);
+    emit();
+  }
+
+  function toggleOne(i: number, row: Row) {
+    const s = new Set(selected);
+    if (s.has(row.id)) s.delete(row.id);
+    else s.add(row.id);
+    selected = s;
+    anchorId = row.id;
+    setCursor(i, row.id, false);
+    emit();
+  }
+
+  async function selectAll() {
+    selected = new Set(await api.idsInRange(0, total));
+    emit();
   }
 
   function scrollIntoView(i: number, center = false) {
@@ -136,17 +167,25 @@
     }
   }
 
-  async function toggle(row: Row, open?: boolean) {
+  async function toggle(row: Row, open?: boolean, deep = false) {
     if (!row.has_kids) return;
-    level = -1;
-    await restructure(await api.toggle(row.id, open));
+    if (deep) await restructure(await api.toggleDeep(row.id, open ?? !row.expanded));
+    else await restructure(await api.toggle(row.id, open));
   }
 
-  async function setLevel(l: number) {
-    level = l;
-    await restructure(await api.setLevel(l));
-    if (selIndex >= 0) scrollIntoView(selIndex, true);
-  }
+  // filtro por tag: a árvore abre o caminho até os itens com a cor
+  let lastFilter = -1;
+  $effect(() => {
+    const f = tagFilter;
+    untrack(async () => {
+      if (f === lastFilter) return;
+      const first = lastFilter === -1;
+      lastFilter = f;
+      if (first && f === 0) return;
+      await restructure(await api.setTagFilter(f));
+      if (body) body.scrollTop = 0;
+    });
+  });
 
   async function setSort(key: SortKey) {
     if (sort === key) desc = !desc;
@@ -158,110 +197,106 @@
   }
 
   async function onKey(e: KeyboardEvent) {
-    const row = cache.get(selIndex);
+    const row = cache.get(cursorIndex);
     const page = Math.max(1, Math.floor(height / RH) - 1);
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const move = (to: number) => {
+      e.preventDefault();
+      to = Math.max(0, Math.min(total - 1, to));
+      if (e.shiftKey) selectRange(to, false);
+      else selectOnly(to);
+    };
     switch (e.key) {
       case "ArrowDown":
-        e.preventDefault();
-        select(Math.min(total - 1, selIndex + 1));
-        break;
+        return move(cursorIndex + 1);
       case "ArrowUp":
-        e.preventDefault();
-        select(Math.max(0, selIndex - 1));
-        break;
+        return move(cursorIndex - 1);
       case "PageDown":
-        e.preventDefault();
-        select(Math.min(total - 1, selIndex + page));
-        break;
+        return move(cursorIndex + page);
       case "PageUp":
-        e.preventDefault();
-        select(Math.max(0, selIndex - page));
-        break;
+        return move(cursorIndex - page);
       case "Home":
-        e.preventDefault();
-        select(0);
-        break;
+        return move(0);
       case "End":
-        e.preventDefault();
-        select(total - 1);
-        break;
+        return move(total - 1);
       case "ArrowRight":
         e.preventDefault();
         if (row?.has_kids && !row.expanded) toggle(row, true);
-        else if (row?.expanded) select(selIndex + 1);
+        else if (row?.expanded) selectOnly(cursorIndex + 1);
         break;
       case "ArrowLeft":
         e.preventDefault();
         if (row?.expanded && row.has_kids) toggle(row, false);
         else if (row && row.parent !== NO_PARENT) {
           const idx = await api.indexOf(row.parent);
-          if (idx != null) select(idx);
+          if (idx != null) selectOnly(idx);
         }
         break;
       case "Enter":
         e.preventDefault();
         if (row?.has_kids) toggle(row);
-        else if (row) onReveal(row);
+        else if (row) onReveal(row.id);
         break;
-      case "Delete":
-      case "Backspace":
-        if (row && row.id !== 0 && (e.key === "Delete" || (isMac && e.metaKey))) {
+      case "Escape":
+        if (cursorIndex >= 0) selectOnly(cursorIndex, false);
+        break;
+      case "a":
+      case "A":
+        if (mod) {
           e.preventDefault();
-          onTrash(row);
+          selectAll();
         }
         break;
     }
   }
 
   function onRowClick(e: MouseEvent, i: number, row: Row) {
-    selIndex = i;
-    selId = row.id;
-    emitSelect();
-    if ((e.target as HTMLElement).closest(".chev")) toggle(row);
+    if ((e.target as HTMLElement).closest(".chev")) {
+      // Option/Alt + clique abre ou fecha tudo dentro, como no Finder
+      toggle(row, undefined, e.altKey);
+      return;
+    }
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    if (e.shiftKey) selectRange(i, mod);
+    else if (mod) toggleOne(i, row);
+    else selectOnly(i, false);
   }
 
   function onRowDbl(e: MouseEvent, row: Row) {
     if ((e.target as HTMLElement).closest(".chev")) return;
     if (row.has_kids) toggle(row);
-    else if (!row.is_dir) onReveal(row);
+    else if (!row.is_dir) onReveal(row.id);
   }
 
   function onRowMenu(e: MouseEvent, i: number, row: Row) {
     e.preventDefault();
-    selIndex = i;
-    selId = row.id;
-    emitSelect();
-    onMenu(e, row);
+    if (!selected.has(row.id)) {
+      selected = new Set([row.id]);
+      anchorId = row.id;
+    }
+    setCursor(i, row.id, false);
+    emit();
+    onMenu(e, row, [...selected]);
   }
-
-  // itens apagados
-  $effect(() => {
-    rev;
-    untrack(async () => {
-      if (rev > 0) {
-        const s = await api.summary();
-        if (s) restructure(s.rows);
-      }
-    });
-  });
 
   // "mostrar na árvore"
   $effect(() => {
     const f = focus;
     if (!f) return;
     untrack(async () => {
-      level = -1;
       const idx = await api.revealInTree(f.id);
       const s = await api.summary();
       if (!s) return;
-      selId = f.id;
-      await restructure(s.rows, f.id);
+      cursorId = f.id;
+      selected = new Set([f.id]);
+      anchorId = f.id;
+      await restructure(s.rows);
       if (idx != null) {
-        selIndex = idx;
+        cursorIndex = idx;
         scrollIntoView(idx, true);
         body?.focus();
-        emitSelect();
       }
+      emit();
     });
   });
 
@@ -270,9 +305,10 @@
       if (body) height = body.clientHeight;
     });
     if (body) ro.observe(body);
-    api.summary().then((s) => {
-      if (s) {
-        restructure(s.rows, null).then(() => select(0, false));
+    api.summary().then(async (s) => {
+      if (s && !focus) {
+        await restructure(s.rows);
+        selectOnly(0, false);
       }
     });
     body?.focus();
@@ -284,112 +320,91 @@
   }
 
   function tip(r: Row) {
-    const lines = [
-      `Ocupa no disco: ${bytes(r.alloc)}`,
-      `Tamanho dos arquivos: ${bytes(r.size)}`,
-    ];
+    const lines = [`Ocupa no disco: ${bytes(r.alloc)}`, `Tamanho dos arquivos: ${bytes(r.size)}`];
     if (r.is_dir) lines.push(`${plural(r.files, "arquivo", "arquivos")} · ${plural(r.dirs, "pasta", "pastas")}`);
     lines.push(`Modificado: ${dateLong(r.mtime)}`);
+    if (r.tags.length) lines.push(`Tags: ${r.tags.map((t) => t.name).join(", ")}`);
     if (r.unreadable) lines.push("Sem permissão para ler esta pasta");
     return lines.join("\n");
   }
 </script>
 
-<div class="wrap">
-  <div class="sub">
-    <span class="lbl">Níveis</span>
-    <div class="seg">
-      {#each LEVELS as l (l)}
-        <button class:on={level === l} onclick={() => setLevel(l)}>{l}</button>
-      {/each}
-      <button class:on={level === 0} onclick={() => setLevel(0)}>Tudo</button>
-    </div>
+<div class="table">
+  <div class="thead cols">
+    <button class:on={sort === "name"} onclick={() => setSort("name")}>Nome <span class="arrow">{sortMark("name")}</span></button>
+    <button class="center" class:on={sort === "tag"} onclick={() => setSort("tag")} title="Ordenar pela cor da tag">
+      Tags <span class="arrow">{sortMark("tag")}</span>
+    </button>
+    <button class="right" class:on={sort === "size"} onclick={() => setSort("size")}><span class="arrow">{sortMark("size")}</span> Tamanho</button>
+    <button class="right" class:on={sort === "size"} onclick={() => setSort("size")}>% da pasta</button>
+    <button class="right" class:on={sort === "files"} onclick={() => setSort("files")}><span class="arrow">{sortMark("files")}</span> Arquivos</button>
+    <button class="right" class:on={sort === "modified"} onclick={() => setSort("modified")}><span class="arrow">{sortMark("modified")}</span> Modificado</button>
   </div>
 
-  <div class="table">
-    <div class="thead cols">
-      <button class:on={sort === "name"} onclick={() => setSort("name")}>Nome {sortMark("name")}</button>
-      <button class="right" class:on={sort === "size"} onclick={() => setSort("size")}>Tamanho {sortMark("size")}</button>
-      <button class:on={sort === "size"} onclick={() => setSort("size")}>% da pasta</button>
-      <button class="right" class:on={sort === "files"} onclick={() => setSort("files")}>Arquivos {sortMark("files")}</button>
-      <button class="right" class:on={sort === "modified"} onclick={() => setSort("modified")}>Modificado {sortMark("modified")}</button>
-    </div>
-
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div
-      class="tbody"
-      bind:this={body}
-      tabindex="0"
-      role="tree"
-      onscroll={() => (scrollTop = body!.scrollTop)}
-      onkeydown={onKey}
-    >
-      <div class="spacer" style:height="{total * RH}px">
-        {#each visible as { i, row } (i)}
-          {#if row}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <div
-              class="tr cols"
-              class:sel={i === selIndex}
-              class:root={row.id === 0}
-              style:top="{i * RH}px"
-              role="treeitem"
-              aria-selected={i === selIndex}
-              tabindex="-1"
-              title={tip(row)}
-              onclick={(e) => onRowClick(e, i, row)}
-              ondblclick={(e) => onRowDbl(e, row)}
-              oncontextmenu={(e) => onRowMenu(e, i, row)}
-            >
-              <div class="name" style:padding-left="{6 + row.depth * 18}px">
-                <span class="chev" class:open={row.expanded} class:hidden={!row.has_kids}>
-                  <Icon name="chevron" size={14} />
-                </span>
-                <span class="ficon" class:dir={row.is_dir}>
-                  <Icon name={row.unreadable ? "warning" : row.is_dir ? "folder" : "file"} size={16} />
-                </span>
-                <span class="label" class:muted={row.unreadable}>{row.name}</span>
-              </div>
-              <div class="right num size">{bytes(row.alloc)}</div>
-              <div class="pctcell">
-                <span class="bar"><i style:width="{Math.min(1, row.pct) * 100}%"></i></span>
-                <span class="num muted">{pct(row.pct)}</span>
-              </div>
-              <div class="right num muted">{row.is_dir ? count(row.files) : ""}</div>
-              <div class="right num muted">{date(row.mtime)}</div>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div
+    class="tbody"
+    bind:this={body}
+    tabindex="0"
+    role="tree"
+    aria-multiselectable="true"
+    onscroll={() => (scrollTop = body!.scrollTop)}
+    onkeydown={onKey}
+  >
+    <div class="spacer" style:height="{total * RH}px">
+      {#each visible as { i, row } (i)}
+        {#if row}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <div
+            class="tr cols"
+            class:sel={selected.has(row.id)}
+            class:cur={i === cursorIndex && selected.size > 1}
+            class:root={row.id === 0}
+            style:top="{i * RH}px"
+            role="treeitem"
+            aria-selected={selected.has(row.id)}
+            tabindex="-1"
+            title={tip(row)}
+            onclick={(e) => onRowClick(e, i, row)}
+            ondblclick={(e) => onRowDbl(e, row)}
+            oncontextmenu={(e) => onRowMenu(e, i, row)}
+          >
+            <div class="name" style:padding-left="{row.depth * 18}px">
+              <span class="chev" class:open={row.expanded} class:hidden={!row.has_kids}>
+                <Icon name="chevron" size={14} />
+              </span>
+              <span class="ficon">
+                {#if row.unreadable}
+                  <span class="warn"><Icon name="warning" size={16} /></span>
+                {:else if row.is_dir}
+                  <span style:color={folderColor(row.tags) ?? "var(--folder)"}><Icon name="folder" size={17} /></span>
+                {:else}
+                  <span class="file"><Icon name="file" size={16} /></span>
+                {/if}
+              </span>
+              <span class="label" class:muted={row.unreadable}>{row.name}</span>
             </div>
-          {:else}
-            <div class="tr cols placeholder" style:top="{i * RH}px"></div>
-          {/if}
-        {/each}
-      </div>
+            <div class="center"><TagDots tags={row.tags} /></div>
+            <div class="right num size">{bytes(row.alloc)}</div>
+            <div class="pctcell">
+              <span class="bar"><i style:width="{Math.min(1, row.pct) * 100}%"></i></span>
+              <span class="num muted">{pct(row.pct)}</span>
+            </div>
+            <div class="right num muted">{row.is_dir ? count(row.files) : "—"}</div>
+            <div class="right num muted">{date(row.mtime)}</div>
+          </div>
+        {:else}
+          <div class="tr cols placeholder" style:top="{i * RH}px"></div>
+        {/if}
+      {/each}
     </div>
   </div>
 </div>
 
 <style>
-  .wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    flex: 1;
-    min-height: 0;
-  }
-  .sub {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .lbl {
-    color: var(--muted);
-    font-weight: 500;
-  }
-  .seg button {
-    min-width: 32px;
-    justify-content: center;
-  }
+  /* mesmas colunas no cabeçalho e nas linhas: Nome | Tags | Tamanho | % da pasta | Arquivos | Modificado */
   .cols {
-    grid-template-columns: minmax(220px, 1fr) 96px 168px 92px 100px;
+    grid-template-columns: minmax(220px, 1fr) 64px 92px 168px 88px 104px;
   }
   .spacer {
     position: relative;
@@ -399,13 +414,16 @@
     left: 0;
     right: 0;
   }
+  .tr.cur {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
   .tr.root .label {
     font-weight: 600;
   }
   .name {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
   }
   .chev {
     display: grid;
@@ -427,14 +445,22 @@
   .chev.hidden {
     visibility: hidden;
   }
+  /* caixa de tamanho fixo: pastas, arquivos e avisos começam o nome no mesmo ponto */
   .ficon {
-    color: var(--faint);
-    margin-right: 4px;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    flex: none;
   }
-  .ficon.dir {
-    color: var(--folder);
+  .ficon .file {
+    color: var(--faint);
+  }
+  .ficon .warn {
+    color: var(--warn);
   }
   .label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -443,9 +469,9 @@
   }
   .pctcell {
     display: grid;
-    grid-template-columns: 1fr 46px;
+    grid-template-columns: 1fr 48px;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
   }
   .pctcell .num {
     text-align: right;

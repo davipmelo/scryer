@@ -16,7 +16,8 @@
   aria-hidden="true"
 >
   {#if name === "folder"}
-    <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.6l1.8 2h6.6a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5z" fill="currentColor" fill-opacity="0.18" />
+    <path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h4.2l1.8 2h7a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 15.5z" fill="currentColor" fill-opacity="0.62" stroke="none" />
+    <path d="M2 8.2a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v7.3a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 15.5z" fill="currentColor" stroke="none" />
   {:else if name === "file"}
     <path d="M5 2.5h6.5l3.5 3.5v10a1.5 1.5 0 0 1-1.5 1.5h-8.5A1.5 1.5 0 0 1 3.5 16V4A1.5 1.5 0 0 1 5 2.5z" />
     <path d="M11.5 2.5V6h3.5" />
@@ -39,10 +40,6 @@
   {:else if name === "refresh"}
     <path d="M16 10a6 6 0 1 1-1.8-4.3" />
     <path d="M16 3.5v3.5h-3.5" />
-  {:else if name === "trash"}
-    <path d="M3.5 5.5h13" />
-    <path d="M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5" />
-    <path d="M5 5.5l.8 10.6a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4l.8-10.6" />
   {:else if name === "reveal"}
     <path d="M11 3.5h5.5V9" />
     <path d="M16.5 3.5L9.5 10.5" />
@@ -62,6 +59,14 @@
     <rect x="11" y="3" width="6" height="6" rx="1.2" />
     <rect x="3" y="11" width="6" height="6" rx="1.2" />
     <rect x="11" y="11" width="6" height="6" rx="1.2" />
+  {:else if name === "stats"}
+    <path d="M3.5 16.5h13" />
+    <rect x="4.5" y="10" width="2.6" height="6.5" rx="0.8" />
+    <rect x="8.7" y="5" width="2.6" height="11.5" rx="0.8" />
+    <rect x="12.9" y="8" width="2.6" height="8.5" rx="0.8" />
+  {:else if name === "tag"}
+    <path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h5l7.5 7.5-6.5 6.5L3 9.5z" />
+    <circle cx="7" cy="7" r="1.2" fill="currentColor" />
   {:else if name === "warning"}
     <path d="M10 3l7.5 13.5h-15z" />
     <path d="M10 8.5v3.5" />

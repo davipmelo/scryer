@@ -54,6 +54,11 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # certificado próprio (não é da Apple): mantém a mesma identidade entre versões, para o
+          # macOS não pedir o Acesso Total ao Disco de novo a cada atualização
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: Scryer Self-Signed
         with:
           tagName: ${{ env.TAG }}
           releaseName: Scryer ${{ env.TAG }}
