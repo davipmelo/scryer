@@ -1,0 +1,275 @@
+/* Cores e medidas do app. O tema escuro segue o sistema. */
+:root {
+  --bg: #f4f5f8;
+  --panel: #ffffff;
+  --panel-2: #f8f9fb;
+  --text: #1a1d24;
+  --muted: #6a7180;
+  --faint: #9aa1ad;
+  --line: #e5e7ec;
+  --line-strong: #d6d9e0;
+  --accent: #4b67f2;
+  --accent-2: #1fae94;
+  --accent-soft: rgba(75, 103, 242, 0.1);
+  --sel: rgba(75, 103, 242, 0.14);
+  --hover: rgba(20, 30, 60, 0.045);
+  --danger: #e0473c;
+  --warn: #c98a12;
+  --bar-track: #eceef3;
+  --folder: #5b7cfa;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 16px rgba(16, 24, 40, 0.06);
+  --shadow-pop: 0 8px 30px rgba(16, 24, 40, 0.18), 0 1px 3px rgba(16, 24, 40, 0.1);
+  --radius: 10px;
+  --row-h: 30px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111318;
+    --panel: #181b21;
+    --panel-2: #1d2027;
+    --text: #e7e9ee;
+    --muted: #8e95a3;
+    --faint: #626a78;
+    --line: #262a33;
+    --line-strong: #323743;
+    --accent: #7d97ff;
+    --accent-2: #45d6b5;
+    --accent-soft: rgba(125, 151, 255, 0.14);
+    --sel: rgba(125, 151, 255, 0.2);
+    --hover: rgba(255, 255, 255, 0.04);
+    --danger: #ff6b5f;
+    --warn: #f0b443;
+    --bar-track: #262a33;
+    --folder: #7d97ff;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.25);
+    --shadow-pop: 0 10px 36px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.4);
+    color-scheme: dark;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* botões */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s;
+}
+.btn:hover {
+  background: var(--panel-2);
+}
+.btn:active {
+  transform: translateY(0.5px);
+}
+.btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn.primary:hover {
+  filter: brightness(1.07);
+}
+.btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.btn.ghost:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.btn.danger:hover {
+  color: var(--danger);
+}
+.btn.icon-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* controle segmentado */
+.seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--bar-track);
+}
+.seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.seg button:hover {
+  color: var(--text);
+}
+.seg button.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* barra de proporção */
+.bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+.bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+
+/* tabelas */
+.table {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.thead {
+  display: grid;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  flex: none;
+}
+.thead > button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  text-align: left;
+}
+.thead > button:hover {
+  color: var(--text);
+}
+.thead > button.right {
+  justify-content: flex-end;
+}
+.thead > button.on {
+  color: var(--accent);
+}
+.tbody {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+}
+.tr {
+  display: grid;
+  align-items: center;
+  height: var(--row-h);
+  padding: 0 12px;
+  border-radius: 0;
+}
+.tr:hover {
+  background: var(--hover);
+}
+.tr.sel {
+  background: var(--sel);
+}
+.tr > div {
+  padding: 0 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr .right {
+  text-align: right;
+}
+.tr .muted {
+  color: var(--muted);
+}
+
+.tbody::-webkit-scrollbar {
+  width: 11px;
+}
+.tbody::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 8px;
+  border: 3px solid var(--panel);
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted);
+}
